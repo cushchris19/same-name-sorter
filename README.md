@@ -1,12 +1,15 @@
 # Same Name Sorter
 
-Finds files with the same name in a folder (and its subfolders), lists them sorted by name, and renames them so each one is unique:
+Type some characters and it finds every file and folder (including inside subfolders) whose name contains them. Then it replaces those characters with something else, or removes them and keeps the rest of the name.
 
 ```
-a/photo.jpg   keeps its name
-b/photo.jpg   -> photo (1).jpg
-c/photo.jpg   -> photo (2).jpg
+Find: " copy"   Replace with: (empty)
+
+photo copy.jpg     -> photo.jpg
+Vacation copy/     -> Vacation/
 ```
+
+Matching ignores upper/lower case. If a new name is already taken, it adds (1), (2)… so nothing is ever overwritten.
 
 ## Install (Ubuntu)
 
@@ -18,11 +21,18 @@ cd same-name-sorter && sh install.sh
 
 ## Use
 
-1. Open **Same Name Sorter** from the app menu (or run `samename`).
-2. Click **Choose folder…**. The files with the same name are listed with their new names.
-3. Click **Rename**.
+1. Open **Same Name Sorter** from the app menu.
+2. **Folder:** pick where to look (click **Choose…**).
+3. **Find:** type the characters, then press **Enter** or **Search**.
+4. **Replace with:** type the new text, or leave it empty to just remove the characters.
+5. Check the list, then click **Rename**.
 
-From the terminal instead: `samename ~/some-folder`. It shows the list, then asks before renaming.
+From the terminal instead:
+
+```sh
+samename ~/Pictures " copy"          # remove " copy" from names
+samename ~/Pictures IMG Holiday      # replace "IMG" with "Holiday"
+```
 
 ## Update
 

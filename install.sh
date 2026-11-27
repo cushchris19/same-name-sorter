@@ -10,7 +10,7 @@ cat > "$apps/samename.desktop" <<EOF
 [Desktop Entry]
 Type=Application
 Name=Same Name Sorter
-Comment=Find files with the same name and rename or sort them
+Comment=Find text in file and folder names and replace or remove it
 Exec=$bin/samename
 Icon=system-file-manager
 Terminal=false

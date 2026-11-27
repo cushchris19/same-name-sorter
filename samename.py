@@ -1,85 +1,96 @@
 #!/usr/bin/env python3
 """
-Same Name Sorter: finds files with the same name inside a folder (and its
-subfolders), lists them sorted by name, and renames them so every name is
-unique: photo.jpg, photo (1).jpg, photo (2).jpg ...
+Same Name Sorter: type some characters, find every file and folder whose name
+contains them, then replace those characters with something else, or remove
+them and keep the rest of the name.
 
-  samename            open the window
-  samename FOLDER     do it in the terminal
+  samename                            open the window
+  samename FOLDER TEXT [REPLACEMENT]  do it in the terminal
+                                      (no REPLACEMENT = remove TEXT)
 """
 import os
+import re
 import sys
-from collections import defaultdict
 from pathlib import Path
 
 
-def all_files(folder):
-    """{name: [paths]} for every file under folder (hidden ones skipped)."""
-    groups = defaultdict(list)
+def find_matches(folder, text):
+    """Every file and folder under `folder` whose name contains `text` (any case)."""
+    if not text:
+        return []
+    pattern = re.compile(re.escape(text), re.IGNORECASE)
+    matches = []
     for dirpath, dirnames, filenames in os.walk(folder):
         dirnames[:] = sorted(d for d in dirnames if not d.startswith("."))
-        for f in filenames:
-            p = Path(dirpath) / f
-            if not f.startswith(".") and p.is_file() and not p.is_symlink():
-                groups[f].append(p)
-    return groups
+        for name in dirnames + sorted(filenames):
+            if not name.startswith(".") and pattern.search(name):
+                matches.append(Path(dirpath) / name)
+    return matches
 
 
-def find_same_names(folder):
-    """Return {name: [paths]} for names used by more than one file, sorted."""
-    groups = all_files(folder)
-    return {name: sorted(paths) for name, paths in sorted(groups.items(), key=lambda g: g[0].lower())
-            if len(paths) > 1}
-
-
-def plan_renames(folder, groups):
-    """First file of each name keeps it; the rest get (1), (2)... Returns [(old, new)].
-    New names are unique across the whole folder, so no new clashes are made."""
-    used = set(all_files(folder))
-    renames = []
-    for name, paths in groups.items():
-        stem, ext = os.path.splitext(name)
-        n = 0
-        for p in paths[1:]:
-            while True:
+def plan_renames(matches, text, replacement):
+    """Return [(path, new_name or None, note)] for each match."""
+    pattern = re.compile(re.escape(text), re.IGNORECASE)
+    taken = {}  # folder -> names already there or already planned
+    plan = []
+    for p in matches:
+        new = re.sub(r"\s{2,}", " ", pattern.sub(lambda m: replacement, p.name)).strip()
+        if p.is_file():  # tidy "photo .jpg" -> "photo.jpg"
+            stem, ext = os.path.splitext(new)
+            new = stem.strip() + ext if stem.strip() else new
+        if not new or new.startswith("."):
+            plan.append((p, None, "skipped: name would be empty"))
+            continue
+        if new == p.name:
+            plan.append((p, None, "no change"))
+            continue
+        used = taken.setdefault(p.parent, {x.name for x in p.parent.iterdir()})
+        if new in used:
+            stem, ext = os.path.splitext(new) if p.is_file() else (new, "")
+            n = 1
+            while f"{stem} ({n}){ext}" in used:
                 n += 1
-                new = p.with_name(f"{stem} ({n}){ext}")
-                if new.name not in used and not new.exists():
-                    break
-            used.add(new.name)
-            renames.append((p, new))
-    return renames
+            new = f"{stem} ({n}){ext}"
+        used.add(new)
+        plan.append((p, new, ""))
+    return plan
 
 
-def do_renames(renames):
-    errors = []
-    for old, new in renames:
+def do_renames(plan):
+    """Rename deepest items first so folder paths stay valid. Returns (count, errors)."""
+    count, errors = 0, []
+    for p, new, _ in sorted(plan, key=lambda r: -len(r[0].parts)):
+        if not new:
+            continue
+        target = p.with_name(new)
         try:
-            if new.exists():
-                raise FileExistsError(f"{new.name} already exists")
-            old.rename(new)
+            if target.exists():
+                raise FileExistsError(f"{new} already exists")
+            p.rename(target)
+            count += 1
         except OSError as e:
-            errors.append(f"{old}: {e}")
-    return errors
+            errors.append(f"{p}: {e}")
+    return count, errors
 
 
 # ─────────────── terminal ───────────────
 
-def run_terminal(folder):
+def run_terminal(folder, text, replacement):
     folder = Path(folder).expanduser()
     if not folder.is_dir():
         print(f"Not a folder: {folder}")
         return 1
-    renames = plan_renames(folder, find_same_names(folder))
-    if not renames:
-        print("No files with the same name.")
+    plan = plan_renames(find_matches(folder, text), text, replacement)
+    if not plan:
+        print(f'Nothing found containing "{text}".')
         return 0
-    for old, new in renames:
-        print(f"{old.relative_to(folder)}  ->  {new.name}")
-    if input(f"\nRename {len(renames)} file(s)? [y/N] ").strip().lower() != "y":
+    for p, new, note in plan:
+        print(f"{p.relative_to(folder)}  ->  {new or note}")
+    todo = sum(1 for _, new, _ in plan if new)
+    if not todo or input(f"\nRename {todo} item(s)? [y/N] ").strip().lower() != "y":
         return 0
-    errors = do_renames(renames)
-    print(f"Renamed {len(renames) - len(errors)} file(s).")
+    count, errors = do_renames(plan)
+    print(f"Renamed {count} item(s).")
     for e in errors:
         print("  could not rename", e)
     return 0
@@ -93,69 +104,120 @@ def run_window():
         from tkinter import ttk, filedialog, messagebox
     except ImportError:
         print("The window needs Tkinter:  sudo apt install python3-tk\n"
-              "Or use the terminal:      samename FOLDER")
+              "Or use the terminal:      samename FOLDER TEXT [REPLACEMENT]")
         return 1
 
     root = tk.Tk()
     root.title("Same Name Sorter")
-    root.geometry("800x520")
-    state = {"folder": None, "renames": []}
+    root.geometry("900x560")
+    folder = tk.StringVar(value=str(Path.home()))
+    find = tk.StringVar()
+    replace = tk.StringVar()
+    status = tk.StringVar(value="Type some characters and press Search.")
+    state = {"matches": [], "plan": []}
 
-    top = ttk.Frame(root, padding=10)
-    top.pack(fill="x")
-    ttk.Button(top, text="Choose folder…", command=lambda: choose()).pack(side="left")
-    rename_btn = ttk.Button(top, text="Rename", state="disabled", command=lambda: rename())
-    rename_btn.pack(side="left", padx=8)
-    status = tk.StringVar(value="Choose a folder to find files with the same name.")
-    ttk.Label(top, textvariable=status).pack(side="left", padx=8)
+    form = ttk.Frame(root, padding=10)
+    form.pack(fill="x")
+    form.columnconfigure(1, weight=1)
 
-    frame = ttk.Frame(root, padding=(10, 0, 10, 10))
+    ttk.Label(form, text="Folder:").grid(row=0, column=0, sticky="w", pady=3)
+    ttk.Entry(form, textvariable=folder).grid(row=0, column=1, sticky="ew", padx=6)
+    ttk.Button(form, text="Choose…", command=lambda: choose()).grid(row=0, column=2, sticky="ew")
+
+    ttk.Label(form, text="Find:").grid(row=1, column=0, sticky="w", pady=3)
+    find_entry = ttk.Entry(form, textvariable=find)
+    find_entry.grid(row=1, column=1, sticky="ew", padx=6)
+    ttk.Button(form, text="Search", command=lambda: search()).grid(row=1, column=2, sticky="ew")
+
+    ttk.Label(form, text="Replace with:").grid(row=2, column=0, sticky="w", pady=3)
+    ttk.Entry(form, textvariable=replace).grid(row=2, column=1, sticky="ew", padx=6)
+    rename_btn = ttk.Button(form, text="Rename", state="disabled", command=lambda: rename())
+    rename_btn.grid(row=2, column=2, sticky="ew")
+    ttk.Label(form, text="Leave empty to remove the characters and keep the rest of the name.",
+              foreground="gray").grid(row=3, column=1, sticky="w", padx=6)
+
+    ttk.Label(root, textvariable=status, padding=(10, 0)).pack(fill="x")
+
+    frame = ttk.Frame(root, padding=10)
     frame.pack(fill="both", expand=True)
-    tree = ttk.Treeview(frame, columns=("new",), show="tree headings")
-    tree.heading("#0", text="File")
+    tree = ttk.Treeview(frame, columns=("name", "new", "where"), show="headings")
+    tree.heading("name", text="Current name")
     tree.heading("new", text="New name")
-    tree.column("#0", width=500)
+    tree.heading("where", text="In folder")
+    tree.column("name", width=260)
     tree.column("new", width=260)
+    tree.column("where", width=320)
     bar = ttk.Scrollbar(frame, command=tree.yview)
     tree.configure(yscrollcommand=bar.set)
     tree.pack(side="left", fill="both", expand=True)
     bar.pack(side="right", fill="y")
 
-    def show():
-        folder = state["folder"]
-        tree.delete(*tree.get_children())
-        groups = find_same_names(folder)
-        state["renames"] = plan_renames(folder, groups)
-        new_names = dict(state["renames"])
-        for name, paths in groups.items():
-            g = tree.insert("", "end", text=f"{name}  ({len(paths)} files)", open=True)
-            for p in paths:
-                tree.insert(g, "end", text=str(p.relative_to(folder)),
-                            values=(new_names[p].name if p in new_names else "keeps its name",))
-        n = len(state["renames"])
-        status.set(f"{n} file(s) will be renamed." if n else "No files with the same name.")
-        rename_btn.configure(state="normal" if n else "disabled")
-
     def choose():
-        d = filedialog.askdirectory(initialdir=str(Path.home()))
+        d = filedialog.askdirectory(initialdir=folder.get() or str(Path.home()))
         if d:
-            state["folder"] = Path(d)
-            show()
+            folder.set(d)
+            if find.get():
+                search()
+
+    def refresh_preview(*_):
+        tree.delete(*tree.get_children())
+        if not state["matches"]:
+            rename_btn.configure(state="disabled")
+            return
+        state["plan"] = plan_renames(state["matches"], find.get(), replace.get())
+        base = Path(folder.get()).expanduser()
+        for p, new, note in state["plan"]:
+            slash = "/" if p.is_dir() else ""
+            where = str(p.parent.relative_to(base)) if p.parent != base else "."
+            tree.insert("", "end", values=(p.name + slash, (new + slash) if new else note, where))
+        todo = sum(1 for _, new, _ in state["plan"] if new)
+        status.set(f"Found {len(state['matches'])} item(s). {todo} will be renamed.")
+        rename_btn.configure(state="normal" if todo else "disabled")
+
+    def search(*_):
+        base = Path(folder.get()).expanduser()
+        if not base.is_dir():
+            messagebox.showerror("Same Name Sorter", f"Not a folder:\n{base}")
+            return
+        if not find.get():
+            status.set("Type some characters to find.")
+            return
+        status.set("Searching…")
+        root.update_idletasks()
+        state["matches"] = find_matches(base, find.get())
+        if not state["matches"]:
+            tree.delete(*tree.get_children())
+            rename_btn.configure(state="disabled")
+            status.set(f'Nothing found containing "{find.get()}".')
+            return
+        refresh_preview()
 
     def rename():
-        errors = do_renames(state["renames"])
-        show()
-        status.set("Done. Every file now has its own name." if not errors else
-                   f"Done, but {len(errors)} file(s) could not be renamed.")
+        count, errors = do_renames(state["plan"])
+        state["matches"] = []
+        tree.delete(*tree.get_children())
+        rename_btn.configure(state="disabled")
+        status.set(f"Renamed {count} item(s)." + (f" {len(errors)} could not be renamed." if errors else ""))
         if errors:
             messagebox.showwarning("Same Name Sorter", "\n".join(errors[:20]))
 
+    find.trace_add("write", lambda *_: (state.update(matches=[]), refresh_preview(),
+                                        status.set("Press Search.")))
+    replace.trace_add("write", refresh_preview)
+    find_entry.bind("<Return>", search)
+    find_entry.focus()
     root.mainloop()
     return 0
 
 
 if __name__ == "__main__":
-    if len(sys.argv) > 1 and sys.argv[1] in ("-h", "--help"):
+    args = sys.argv[1:]
+    if args and args[0] in ("-h", "--help"):
         print(__doc__)
         sys.exit(0)
-    sys.exit(run_terminal(sys.argv[1]) if len(sys.argv) > 1 else run_window())
+    if args:
+        if len(args) < 2:
+            print("Usage: samename FOLDER TEXT [REPLACEMENT]")
+            sys.exit(2)
+        sys.exit(run_terminal(args[0], args[1], args[2] if len(args) > 2 else ""))
+    sys.exit(run_window())
